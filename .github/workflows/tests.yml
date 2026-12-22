@@ -1,0 +1,50 @@
+name: Tests
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  integration:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: demo
+          POSTGRES_PASSWORD: demo_test_only
+          POSTGRES_DB: enterprise
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U demo -d enterprise"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      ConnectionStrings__Postgres: Host=127.0.0.1;Port=5432;Database=enterprise;Username=demo;Password=demo_test_only
+      PGPASSWORD: demo_test_only
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - run: psql -h 127.0.0.1 -U demo -d enterprise -v ON_ERROR_STOP=1 -f db/001_init.sql
+      - run: dotnet build backend/EnterpriseCore.csproj --configuration Release
+      - run: |
+          dotnet run --project backend/EnterpriseCore.csproj --configuration Release --no-build > api.log 2>&1 &
+          trap 'kill $! || true; cat api.log' EXIT
+          for attempt in $(seq 1 40); do
+            if curl --fail --silent http://127.0.0.1:5080/api/health; then break; fi
+            sleep 1
+          done
+          python3 tests/integration.py
+  frontend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm install --no-audit --no-fund
+        working-directory: frontend
+      - run: npm run build
+        working-directory: frontend
